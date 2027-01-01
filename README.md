@@ -15,7 +15,7 @@ An add-on can't change how Stremio or Nuvio look. It only fills them.
 
 Open the add-on's address in a browser (`https://YOUR-APP.onrender.com`), pick a few films he likes, then:
 
-- **Stremio:** tap **Shto në Stremio** and confirm. Nothing else to set.
+- **Stremio:** tap **Shto në Stremio** and confirm. For the big picture at the top of the home screen: **Settings > Interface > Show Spotlight**, then pick "Filma për ty" under **Spotlight catalogs**. Stremio's own rows ("Popular", "Featured") stay above these; only its paid plan can move or hide rows.
 - **Nuvio:** tap **Kopjo adresën për Nuvio** and paste it under **Settings > Addons > Add Addon**. Then move it **above Cinemeta**, and if **TMDB Enrichment** is on, turn off its **Basic Info**.
 
 Why two addresses: Stremio always shows Cinemeta's English text for IMDb IDs. So there the titles have IDs of their own (`shq:tt0111161`), and streams and subtitles are still asked with the IMDb ID. Nuvio lets you choose which add-on comes first, so there they keep the IMDb ID.
