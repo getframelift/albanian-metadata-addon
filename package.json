@@ -1,0 +1,18 @@
+{
+  "name": "albanian-metadata-addon",
+  "version": "1.0.0",
+  "description": "Stremio/Nuvio metadata addon with Albanian (sq-AL) titles and descriptions",
+  "main": "index.js",
+  "private": true,
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": "24.x"
+  },
+  "dependencies": {
+    "compression": "1.8.2",
+    "express": "4.22.3",
+    "stremio-addon-sdk": "1.6.10"
+  }
+}
