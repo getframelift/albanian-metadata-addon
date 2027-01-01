@@ -3,6 +3,7 @@
 const express = require('express');
 const compression = require('compression');
 const { addonBuilder, getRouter } = require('stremio-addon-sdk');
+const handWritten = require('./descriptions.json'); // IMDb ID -> Albanian description
 
 // ---------------------------------------------------------------------------
 // Settings (environment variables)
@@ -10,7 +11,7 @@ const { addonBuilder, getRouter } = require('stremio-addon-sdk');
 
 const PORT = process.env.PORT || 7000;
 const TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
-const TRANSLATE_TITLES = process.env.TRANSLATE_TITLES !== 'false';
+const TRANSLATE_TITLES = process.env.TRANSLATE_TITLES === 'true';
 const MYMEMORY_EMAIL = (process.env.MYMEMORY_EMAIL || '').trim();
 const ANTHROPIC_API_KEY = (process.env.ANTHROPIC_API_KEY || '').trim();
 const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-haiku-5-5';
@@ -29,6 +30,7 @@ const DAY = 24 * HOUR;
 const FULL_TTL = DAY; // finished result: refreshed daily so new episodes show up
 const PARTIAL_TTL = 10 * 60; // a translation failed: try again soon
 const MISSING_TTL = HOUR; // title not on TMDB
+const EPISODE_WAIT = 12 * 1000; // longest wait for episode translations, in milliseconds
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -172,22 +174,72 @@ async function myMemoryTranslate(text, from) {
   return parts.join(' ');
 }
 
+const GOOGLE = googleTranslate('https://translate.google.com', 'at');
+const GOOGLE_BACKUP = googleTranslate('https://translate.googleapis.com', 'gtx');
 const TRANSLATORS = [
   ...(USE_CLAUDE ? [['Claude', claudeTranslate]] : []),
-  ['Google', googleTranslate('https://translate.google.com', 'at')],
-  ['Google (backup)', googleTranslate('https://translate.googleapis.com', 'gtx')],
+  ['Google', GOOGLE],
+  ['Google (backup)', GOOGLE_BACKUP],
   ['MyMemory', myMemoryTranslate],
 ];
 
+/** Spells out short forms that machine translation gets wrong ("Lt." became "nënkolonel"). */
+const SHORT_FORMS = {
+  'Lt.': 'Lieutenant', 'Sgt.': 'Sergeant', 'Capt.': 'Captain', 'Det.': 'Detective',
+  'Gen.': 'General', 'Col.': 'Colonel', 'D.A.': 'District Attorney',
+};
+const spellOut = (text) =>
+  text.replace(/\b(?:Lt|Sgt|Capt|Det|Gen|Col)\.(?= [A-Z])|\bD\.A\.(?= [A-Z])/g, (m) => SHORT_FORMS[m]);
+
+// Ordinary first names that translators leave alone. They hold the place of a name such as
+// "Spider-Man" that would otherwise be translated word for word.
+const STAND_INS = { female: ['Doris', 'Ingrid', 'Megan'], other: ['Brandon', 'Kevin', 'Martin'] };
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const wholeName = (name, flags) =>
+  new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(name)}(?![\\p{L}\\p{N}])`, flags);
+
+/** A single word such as "Mother" counts as a name only inside a sentence, not at its start. */
+const isNamedIn = (text, name) =>
+  wholeName(name, 'u').test(text) &&
+  (/[ -]/.test(name) || new RegExp(`[\\p{L}\\p{N},;] ${escapeRegExp(name)}(?!\\p{L})`, 'u').test(text));
+
+/** Translates a text, and translates it again with stand-ins if character names were changed. */
+async function translateKeepingNames(translator, text, from, kind, characters) {
+  const result = clean(await translator(text, from, kind));
+  const lost = characters.filter(({ name }) => isNamedIn(text, name) && !result.includes(name));
+  if (!lost.length) return result;
+
+  const free = {
+    female: STAND_INS.female.filter((name) => !text.includes(name)),
+    other: STAND_INS.other.filter((name) => !text.includes(name)),
+  };
+  let prepared = text;
+  const swaps = [];
+  for (const { name, female } of lost) {
+    const standIn = free[female ? 'female' : 'other'].shift();
+    if (!standIn) continue;
+    prepared = prepared.replace(new RegExp(`(?:\\b[Tt]he )?${wholeName(name).source}`, 'gu'), standIn);
+    swaps.push([standIn, name]);
+  }
+  let second = clean(await translator(prepared, from, kind));
+  for (const [standIn, name] of swaps) {
+    if (!second.includes(standIn)) return result;
+    // Albanian adds case endings to names (Brandoni, Brandonit). They go away with the stand-in.
+    second = second.replace(new RegExp(`${standIn}(?:-?(?:it|in|i|ën|ës|a))?(?!\\p{L})`, 'gu'), name);
+  }
+  return second;
+}
+
 /** Returns the Albanian text, or null when every translator failed. */
-async function translate(text, from, kind) {
+async function translate(text, from, kind, characters = []) {
   const key = `${kind}:${text}`;
   const known = translations.get(key);
   if (known) return known;
 
   for (const [name, translator] of TRANSLATORS) {
     try {
-      const result = clean(await translator(text, from, kind));
+      const result = await translateKeepingNames(translator, spellOut(text), from, kind, characters);
       if (!result) throw new Error('empty answer');
       remember(translations, key, result, MAX_TRANSLATIONS);
       return result;
@@ -198,12 +250,69 @@ async function translate(text, from, kind) {
   return null;
 }
 
+// --- Many short texts at once (episode descriptions), one text per line ---
+
+async function googleLines(lines) {
+  let output;
+  try {
+    output = await GOOGLE(lines.join('\n'), 'en');
+  } catch {
+    output = await GOOGLE_BACKUP(lines.join('\n'), 'en');
+  }
+  const translated = output.split('\n').map(clean);
+  if (translated.length === lines.length) return translated;
+  if (lines.length === 1) return [clean(output.replace(/\s+/g, ' '))];
+  // Lines were merged or split, so the order can't be trusted. Try smaller groups.
+  const half = Math.ceil(lines.length / 2);
+  return [...(await googleLines(lines.slice(0, half))), ...(await googleLines(lines.slice(half)))];
+}
+
+/** Fills the translation memory. Google only, to save the other translators for main texts. */
+async function translateMany(texts) {
+  const waiting = [...new Set(texts)].filter((text) => !translations.has(`episode:${text}`));
+  const batches = [];
+  let size = Infinity;
+  for (const text of waiting) {
+    if (size + text.length > 4000) {
+      batches.push([]);
+      size = 0;
+    }
+    batches[batches.length - 1].push(text);
+    size += text.length;
+  }
+  const worker = async () => {
+    for (let batch = batches.shift(); batch; batch = batches.shift()) {
+      const lines = batch.map((text) => spellOut(text).replace(/\s+/g, ' '));
+      const results = await googleLines(lines);
+      batch.forEach((text, i) => {
+        if (results[i]) remember(translations, `episode:${text}`, results[i], MAX_TRANSLATIONS);
+      });
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+}
+
 // ---------------------------------------------------------------------------
 // Building the metadata
 // ---------------------------------------------------------------------------
 
-/** Picks TMDB's own Albanian text, and translates whatever is missing. */
-async function albanianText(details) {
+/** "Peter Parker / Spider-Man (voice)" gives the names Peter Parker and Spider-Man. */
+function characterNames(details) {
+  const cast = ((details.credits && details.credits.cast) || []).slice(0, 15);
+  const names = cast.flatMap((person) =>
+    clean(person.character)
+      .replace(/\(.*?\)/g, '')
+      .split('/')
+      .map((name) => ({ name: clean(name).replace(/^the /i, ''), female: person.gender === 1 }))
+  );
+  return names.filter(({ name }) => name.length > 2 && /^\p{Lu}/u.test(name) && !/^(?:Self|Himself|Herself)$/.test(name));
+}
+
+/**
+ * Titles stay as they are known (Spider-Man, Joker), unless TRANSLATE_TITLES is on.
+ * Descriptions come from descriptions.json, then from TMDB's Albanian text, then from translation.
+ */
+async function albanianText(imdbId, details) {
   const all = (details.translations && details.translations.translations) || [];
   const inLanguage = (code) => (all.find((entry) => entry.iso_639_1 === code) || {}).data || {};
   const original = details.original_language || 'en';
@@ -211,31 +320,32 @@ async function albanianText(details) {
 
   const englishTitle = clean(details.title || details.name);
   const originalTitle = clean(details.original_title || details.original_name);
-  let title = clean(albanian.title || albanian.name);
-  if (!title && original === 'sq') title = originalTitle;
-
-  let overview = clean(albanian.overview);
-  let source = clean(details.overview);
-  let sourceLanguage = 'en';
-  if (!source) {
-    source = clean(inLanguage(original).overview);
-    sourceLanguage = 'auto';
+  let title = original === 'sq' ? originalTitle : '';
+  let complete = true;
+  if (!title && TRANSLATE_TITLES) {
+    // Without an English title, TMDB repeats the original one, which may be in any language.
+    const language = original !== 'en' && englishTitle === originalTitle ? 'auto' : 'en';
+    title = clean(albanian.title || albanian.name) || (await translate(englishTitle, language, 'title'));
+    complete = Boolean(title);
   }
 
-  const fallbackTitle = englishTitle || originalTitle;
-  // Without an English title, TMDB repeats the original one, which may be in any language.
-  const titleLanguage = original !== 'en' && fallbackTitle === originalTitle ? 'auto' : 'en';
-  const [translatedTitle, translatedOverview] = await Promise.all([
-    !title && TRANSLATE_TITLES && fallbackTitle
-      ? translate(fallbackTitle, titleLanguage, 'title')
-      : fallbackTitle,
-    !overview && source ? translate(source, sourceLanguage, 'description') : source,
-  ]);
+  let overview = clean(handWritten[imdbId]) || clean(albanian.overview);
+  if (!overview) {
+    const english = clean(details.overview);
+    const source = english || clean(inLanguage(original).overview);
+    if (source) {
+      overview = await translate(source, english ? 'en' : 'auto', 'description', characterNames(details));
+      if (!overview) {
+        overview = source;
+        complete = false;
+      }
+    }
+  }
 
   return {
-    title: title || translatedTitle || fallbackTitle,
-    overview: overview || translatedOverview || source,
-    complete: Boolean((title || translatedTitle) && (overview || translatedOverview !== null)),
+    title: title || englishTitle || originalTitle,
+    overview,
+    complete,
     hasAlbanian: all.some((entry) => entry.iso_639_1 === 'sq'),
   };
 }
@@ -251,7 +361,8 @@ async function fetchSeasons(tmdbId, seasonNumbers, language) {
   return seasonNumbers.flatMap((n) => (pages[`season/${n}`] || {}).episodes || []);
 }
 
-const PLACEHOLDER_TITLE = /^(?:episode|episodi|epizodi)\s+(\d+)$/i;
+const PLACEHOLDER_TITLE = /^episode\s+(\d+)$/i;
+const MAX_TRANSLATED_EPISODES = 600; // the newest ones, for shows with thousands
 
 async function buildEpisodes(imdbId, details, hasAlbanian) {
   const numbers = (details.seasons || []).map((season) => season.season_number);
@@ -259,22 +370,34 @@ async function buildEpisodes(imdbId, details, hasAlbanian) {
     fetchSeasons(details.id, numbers, 'en-US'),
     hasAlbanian ? fetchSeasons(details.id, numbers, 'sq-AL') : [],
   ]);
-  const albanianById = new Map(albanian.map((episode) => [episode.id, episode]));
+  const localById = new Map(albanian.map((episode) => [episode.id, clean(episode.overview)]));
+  const toTranslate = english
+    .filter((episode) => clean(episode.overview) && !localById.get(episode.id))
+    .slice(-MAX_TRANSLATED_EPISODES)
+    .map((episode) => clean(episode.overview));
 
-  return english.map((episode) => {
-    const local = albanianById.get(episode.id) || {};
-    const localTitle = PLACEHOLDER_TITLE.test(clean(local.name)) ? '' : clean(local.name);
-    const title = localTitle || clean(episode.name) || `Episodi ${episode.episode_number}`;
+  // Long shows may need more time than a viewer should wait. The work then goes on in the
+  // background, and the next visit gets the rest.
+  let timer;
+  await Promise.race([
+    translateMany(toTranslate).catch((err) => console.warn(`Episode translation failed: ${err.message}`)),
+    new Promise((resolve) => { timer = setTimeout(resolve, EPISODE_WAIT); }),
+  ]);
+  clearTimeout(timer);
+
+  const videos = english.map((episode) => {
+    const overview = clean(episode.overview);
     return {
       id: `${imdbId}:${episode.season_number}:${episode.episode_number}`,
-      title: title.replace(PLACEHOLDER_TITLE, 'Episodi $1'),
+      title: (clean(episode.name) || `Episode ${episode.episode_number}`).replace(PLACEHOLDER_TITLE, 'Episodi $1'),
       season: episode.season_number,
       episode: episode.episode_number,
-      overview: clean(local.overview) || clean(episode.overview) || undefined,
+      overview: localById.get(episode.id) || translations.get(`episode:${overview}`) || overview || undefined,
       thumbnail: image('w300', episode.still_path),
       released: episode.air_date ? new Date(episode.air_date).toISOString() : undefined,
     };
   });
+  return { videos, complete: toTranslate.every((text) => translations.has(`episode:${text}`)) };
 }
 
 function releaseInfo(type, details) {
@@ -298,7 +421,7 @@ async function buildMeta(type, imdbId) {
     append_to_response: 'translations,credits,videos',
   });
 
-  const text = await albanianText(details);
+  const text = await albanianText(imdbId, details);
   const credits = details.credits || {};
   const trailer = ((details.videos && details.videos.results) || []).find(
     (video) => video.site === 'YouTube' && video.type === 'Trailer'
@@ -326,12 +449,15 @@ async function buildMeta(type, imdbId) {
       .map((person) => person.name),
     trailers: trailer ? [{ source: trailer.key, type: 'Trailer' }] : [],
   };
+  let { complete } = text;
   if (type === 'series') {
-    meta.videos = await buildEpisodes(imdbId, details, text.hasAlbanian);
+    const episodes = await buildEpisodes(imdbId, details, text.hasAlbanian);
+    meta.videos = episodes.videos;
+    complete = complete && episodes.complete;
   } else {
     meta.behaviorHints = { defaultVideoId: imdbId };
   }
-  return { meta, ttl: text.complete ? FULL_TTL : PARTIAL_TTL };
+  return { meta, ttl: complete ? FULL_TTL : PARTIAL_TTL };
 }
 
 // ---------------------------------------------------------------------------
