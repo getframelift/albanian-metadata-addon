@@ -236,12 +236,23 @@ app.get([...routes('/player/:type/:id/:extra.json'), ...routes('/library/:type/:
   return send(res, { success: true }, 0);
 }));
 
+/** Writes to the log what the rows that depend on other sites hold, as a viewer gets them. */
+async function lookOver() {
+  const config = readConfig('stremio');
+  for (const [type, id] of [['movie', 'shqip-top10'], ['series', 'shqip-top10'], ['movie', 'shqip-te-reja'], ['series', 'shqip-per-ty'], ['series', 'shqip-krim'], ['series', 'shqip-turke']]) {
+    const { metas } = (await catalog(config, type, id, {})).body;
+    const silent = metas.filter((m) => !m.description).length;
+    console.log(`${id} (${type}): ${metas.length}, ${silent} without a story: ${metas.slice(0, 12).map((m) => `${m.name} ${m.releaseInfo || ''}`).join(' | ')}`);
+    if (metas[0]) console.log(`  ${metas[0].description}`);
+  }
+}
+
 if (require.main === module) {
   app.listen(PORT, () => {
     const mb = Math.round(process.memoryUsage().rss / 1e6);
     console.log(`Metadata Shqip ${VERSION} on port ${PORT}: ${films.FILMS.length} films, translator: ${TRANSLATOR}, ${mb} MB`);
     // Got ready before anyone asks: the series' names, today's lists and the new films.
-    titles.getReady().catch((err) => console.warn(`Getting ready: ${err.message}`));
+    titles.getReady().then(lookOver).catch((err) => console.warn(`Getting ready: ${err.message}`));
   });
 }
 module.exports = { app, fs };
