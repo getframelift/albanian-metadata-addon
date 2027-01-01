@@ -1,6 +1,10 @@
 # Metadata Shqip
 
-A Stremio/Nuvio metadata addon that gives movies and TV shows Albanian titles and descriptions. It uses TMDB's own Albanian text when there is some, and translates the English text when there is none.
+A Stremio/Nuvio metadata addon that gives movies, TV shows and episodes Albanian descriptions. Titles and character names stay as they are known (Spider-Man, Joker). Descriptions come from the first of these that has one:
+
+1. `descriptions.json`, hand-written descriptions for popular titles
+2. TMDB's own Albanian text
+3. Automatic translation of the English text
 
 ## 1. Get a TMDB key
 
@@ -11,7 +15,7 @@ A Stremio/Nuvio metadata addon that gives movies and TV shows Albanian titles an
 ## 2. Put the files on GitHub
 
 1. On github.com, create a new repository, for example `albanian-metadata-addon`.
-2. Choose **Add file > Upload files** and upload `package.json`, `index.js` and this file to the top level, not inside a folder.
+2. Choose **Add file > Upload files** and upload `package.json`, `index.js`, `descriptions.json` and this file to the top level, not inside a folder.
 3. Commit. On a phone, turn on "Desktop site" in your browser if you don't see the upload option.
 
 Never put your TMDB key in these files. It goes into Render in the next step.
@@ -49,7 +53,7 @@ Add these as environment variables in Render.
 
 | Name | Value | What it does |
 | --- | --- | --- |
-| `TRANSLATE_TITLES` | `false` | Keeps English titles and translates only descriptions |
+| `TRANSLATE_TITLES` | `true` | Translates titles too |
 | `USE_CLAUDE` | `true` | Translates with the Claude API first. Needs `ANTHROPIC_API_KEY` |
 | `ANTHROPIC_API_KEY` | your key | Claude API key from platform.claude.com. Usage is paid |
 | `CLAUDE_MODEL` | model ID | Default is `claude-haiku-5-5` |
@@ -62,7 +66,9 @@ Nuvio keeps an answer for up to a day, so a changed setting may not show right a
 ## Good to know
 
 - **Sleep:** Render's free plan stops the addon after 15 minutes without visits. The next visit takes about a minute, and the memory cache starts empty again. To avoid this, have a free monitor such as cron-job.org open `https://YOUR-APP.onrender.com/` every 10 minutes. That uses up to 744 of Render's 750 free hours a month, so run no other free service on that account.
-- **Episodes:** episode titles and descriptions are Albanian only where TMDB has them. The rest stay in English.
+- **Episodes:** descriptions are translated, and titles stay in English. For very long shows, part of it may still be in English the first time. The rest is ready about 10 minutes later. Only the newest 600 episodes are translated.
+- **Updates:** Render does not see new commits by itself when the repository was added by its public link. After a change, choose **Manual Deploy** on Render.
+- **Adding your own description:** add a line to `descriptions.json` with the IMDb ID, a word from the English title, and the text.
 - **Episode numbers** come from TMDB. For a few shows, mostly anime, they differ from IMDb's, and streams may not match.
 - **`npm audit` warnings** come from stremio-addon-sdk's own dependencies. Don't run `npm audit fix --force`, because it replaces the SDK with a very old version.
 

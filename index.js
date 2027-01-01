@@ -3,7 +3,7 @@
 const express = require('express');
 const compression = require('compression');
 const { addonBuilder, getRouter } = require('stremio-addon-sdk');
-const handWritten = require('./descriptions.json'); // IMDb ID -> Albanian description
+const handWritten = require('./descriptions.json'); // IMDb ID -> [word from the title, description]
 
 // ---------------------------------------------------------------------------
 // Settings (environment variables)
@@ -174,8 +174,8 @@ async function myMemoryTranslate(text, from) {
   return parts.join(' ');
 }
 
-const GOOGLE = googleTranslate('https://translate.google.com', 'at');
-const GOOGLE_BACKUP = googleTranslate('https://translate.googleapis.com', 'gtx');
+const GOOGLE = googleTranslate('https://translate.googleapis.com', 'gtx');
+const GOOGLE_BACKUP = googleTranslate('https://translate.google.com', 'at');
 const TRANSLATORS = [
   ...(USE_CLAUDE ? [['Claude', claudeTranslate]] : []),
   ['Google', GOOGLE],
@@ -329,7 +329,12 @@ async function albanianText(imdbId, details) {
     complete = Boolean(title);
   }
 
-  let overview = clean(handWritten[imdbId]) || clean(albanian.overview);
+  // The title check keeps a mistyped ID from giving a movie the wrong description.
+  const [titlePart, written] = handWritten[imdbId] || [];
+  const isSameTitle = Boolean(written) && englishTitle.toLowerCase().includes(titlePart.toLowerCase());
+  if (written && !isSameTitle) console.warn(`descriptions.json: ${imdbId} is "${englishTitle}", not "${titlePart}"`);
+
+  let overview = (isSameTitle && written) || clean(albanian.overview);
   if (!overview) {
     const english = clean(details.overview);
     const source = english || clean(inLanguage(original).overview);
