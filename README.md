@@ -4,7 +4,7 @@ A Stremio/Nuvio metadata addon that gives movies, TV shows and episodes Albanian
 
 1. `descriptions.json`, hand-written descriptions for popular titles
 2. TMDB's own Albanian text
-3. Automatic translation of the English text
+3. Automatic translation of the English text: Gemini if it has a key, otherwise Google Translate
 
 ## 1. Get a TMDB key
 
@@ -54,6 +54,8 @@ Add these as environment variables in Render.
 | Name | Value | What it does |
 | --- | --- | --- |
 | `TRANSLATE_TITLES` | `true` | Translates titles too |
+| `GEMINI_API_KEY` | your key | Translates with Google Gemini, which sounds more natural. Free key from aistudio.google.com/apikey. At the free limit, Google Translate takes over |
+| `GEMINI_MODEL` | model ID | Default is `gemini-3.5-flash-lite` |
 | `USE_CLAUDE` | `true` | Translates with the Claude API first. Needs `ANTHROPIC_API_KEY` |
 | `ANTHROPIC_API_KEY` | your key | Claude API key from platform.claude.com. Usage is paid |
 | `CLAUDE_MODEL` | model ID | Default is `claude-haiku-5-5` |
