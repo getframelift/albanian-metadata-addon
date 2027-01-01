@@ -1,11 +1,12 @@
 {
   "name": "albanian-metadata-addon",
-  "version": "1.1.0",
-  "description": "Stremio/Nuvio addon with Albanian descriptions, genre rows and recommendations",
+  "version": "2.0.0",
+  "description": "Stremio and Nuvio add-on in Albanian: home rows, genres, micro-genres, recommendations and descriptions",
   "main": "index.js",
   "private": true,
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "test": "node test/test.js"
   },
   "engines": {
     "node": "24.x"
@@ -13,7 +14,6 @@
   "dependencies": {
     "compression": "1.8.2",
     "express": "4.22.3",
-    "redis": "6.4.0",
-    "stremio-addon-sdk": "1.6.10"
+    "redis": "6.4.0"
   }
 }

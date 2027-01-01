@@ -1,95 +1,57 @@
 # Metadata Shqip
 
-A Stremio/Nuvio metadata addon that gives movies, TV shows and episodes Albanian descriptions. Titles and character names stay as they are known (Spider-Man, Joker). Descriptions come from the first of these that has one:
+A Stremio and Nuvio add-on that fills the home screen for someone who watches with Albanian subtitles. It gives **rows, genres, recommendations and Albanian descriptions**. It gives no video and no subtitles: those come from the other add-ons.
 
-1. `descriptions.json`, hand-written descriptions for popular titles
-2. TMDB's own Albanian text
-3. Automatic translation of the English text: Gemini if it has a key, otherwise Google Translate
+- **Rows:** "Filma për ty", "Top 10 filma sot", "Filma të rinj", "Mafia dhe gangsterë", "Bazuar në ngjarje të vërteta", "Filma me grabitje", "Seriale krimi" and about 25 more. The names stay, and what is in them changes every few days by itself.
+- **Only films with Albanian subtitles:** 4,800 films and 280 series that have them, plus new films as soon as they get them.
+- **Zhanre**, in Discover: about 100 genres and micro-genres.
+- **Recommendations:** from films picked on the add-on's page, and from what is watched.
+- **Albanian descriptions:** ready for 37,000 films. Other films, series and episodes are translated by Gemini, never by Google Translate. Titles and names stay as they are known.
+- **Search** in Albanian: a title, an actor, a genre or a kind of film ("filma lufte", "grabitje", "al pacino").
 
-It also adds rows to the Home screen:
+An add-on can't change how Stremio or Nuvio look. It only fills them.
 
-- **For you:** "Filma për ty" and "Seriale për ty", based on what you watch and save in Nuvio
-- **Genres and micro-genres:** Filma Western, Filma Lufte, Mafia dhe Gangsterë, Seriale Turke, Filma Shqiptarë and others
-- **Zhanre**, in Discover: about 60 genres and micro-genres to choose from
+## Add it
 
-To change the rows, edit `rows.js`.
+Open the add-on's address in a browser (`https://YOUR-APP.onrender.com`), pick a few films he likes, then:
 
-## 1. Get a TMDB key
+- **Stremio:** tap **Shto në Stremio** and confirm. Nothing else to set.
+- **Nuvio:** tap **Kopjo adresën për Nuvio** and paste it under **Settings > Addons > Add Addon**. Then move it **above Cinemeta**, and if **TMDB Enrichment** is on, turn off its **Basic Info**.
 
-1. Create a free account on themoviedb.org.
-2. Open your account **Settings > API** and request a key.
-3. Copy the **API Key**. The longer **API Read Access Token** works too.
+Why two addresses: Stremio always shows Cinemeta's English text for IMDb IDs. So there the titles have IDs of their own (`shq:tt0111161`), and streams and subtitles are still asked with the IMDb ID. Nuvio lets you choose which add-on comes first, so there they keep the IMDb ID.
 
-## 2. Put the files on GitHub
+Stremio reads the list of rows only when the add-on is added. After a change to the rows, remove it and add it again.
 
-1. On github.com, create a new repository, for example `albanian-metadata-addon`.
-2. Choose **Add file > Upload files** and upload all files of this project to the top level, not inside a folder.
-3. Commit. On a phone, turn on "Desktop site" in your browser if you don't see the upload option.
+## Files
 
-Never put your TMDB key in these files. It goes into Render in the next step.
-
-## 3. Deploy on Render
-
-1. Sign in on render.com and choose **New > Web Service**.
-2. Connect GitHub and pick the repository.
-3. Fill in the form:
-
-| Field | Value |
+| File | What it does |
 | --- | --- |
-| Language | Node |
-| Build Command | `npm install` |
-| Start Command | `npm start` |
-| Compute plan | Free |
+| `lib/rows.js` | The rows and their order. Change them here. |
+| `lib/films.js` | Genres, micro-genres, taste, films like a film, search |
+| `lib/titles.js` | Series, Top 10, new films (from TMDB) |
+| `lib/taste.js` | What was watched and saved |
+| `lib/meta.js` | The page of one film or series |
+| `lib/translate.js` | Gemini |
+| `data/films.json` | Films with Albanian subtitles and their descriptions |
+| `data/stories/` | Descriptions of the other films |
+| `data/series.json` | Series with Albanian subtitles |
+| `descriptions.json` | Descriptions written by hand. They come before all others. |
+| `public/` | The add-on's page |
 
-4. Add an environment variable named `TMDB_API_KEY` with your key as the value.
-5. Choose **Deploy web service** and wait until it is live.
-6. Open `https://YOUR-APP.onrender.com/` in a browser. It shows your addon URL.
-7. Test it with `https://YOUR-APP.onrender.com/meta/movie/tt1375666.json` (Inception). You should see an Albanian description.
+`npm test` checks everything without a network (stand-ins for the other sites are in `test/tmdb.js`).
 
-## 4. Add it to Nuvio
+## Run it on Render
 
-1. In Nuvio, open **Settings > Addons**, choose **Add Addon**, and paste `https://YOUR-APP.onrender.com/manifest.json`. You can also do this on nuvio.tv under **Account > Addons**.
-2. **Move the addon above Cinemeta** and any other metadata addon. Nuvio puts new addons at the bottom and uses the first one that answers, so without this step you keep seeing English.
-3. On Nuvio TV, check that **Settings > Layout > Detail Page > Prefer meta from external addon** is on.
-4. If **TMDB Enrichment** is on, turn off its **Basic Info** option. Otherwise Nuvio replaces the Albanian title and description with its own TMDB text.
+New > Web Service, this repository, build `npm install`, start `npm start`, plan Free. Settings (environment variables):
 
-Keep Cinemeta installed below this addon. It still fills your Home screen, and it is the backup when this addon can't answer.
-
-## Optional settings
-
-Add these as environment variables in Render.
-
-| Name | Value | What it does |
-| --- | --- | --- |
-| `TRANSLATE_TITLES` | `true` | Translates titles too |
-| `REDIS_URL` | `redis://...` | Long-term memory for translations and watch history. Use the internal URL of a free Render Key Value instance in the same region |
-| `GEMINI_API_KEY` | your key | Translates with Google Gemini, which sounds more natural. Free key from aistudio.google.com/apikey. At the free limit, Google Translate takes over |
-| `GEMINI_MODEL` | model ID | Default is `gemini-3.5-flash-lite` |
-| `USE_CLAUDE` | `true` | Translates with the Claude API first. Needs `ANTHROPIC_API_KEY` |
-| `ANTHROPIC_API_KEY` | your key | Claude API key from platform.claude.com. Usage is paid |
-| `CLAUDE_MODEL` | model ID | Default is `claude-haiku-5-5` |
-| `MYMEMORY_EMAIL` | your email | Raises the daily limit of the last backup translator, MyMemory |
-
-Your addon URL is public. If you turn on Claude, set a spending limit on your Anthropic account, because anyone who has the URL can cause translations.
-
-Nuvio keeps an answer for up to a day, so a changed setting may not show right away for titles you already opened.
-
-## Good to know
-
-- **Sleep:** Render's free plan stops the addon after 15 minutes without visits. The next visit takes about a minute, and without `REDIS_URL` the memory starts empty again. To avoid the wait, have a free monitor such as cron-job.org open `https://YOUR-APP.onrender.com/` every 10 minutes. That uses up to 744 of Render's 750 free hours a month, so run no other free service on that account.
-- **Watch history:** Nuvio tells this addon what you play, save and mark as watched. The addon keeps the last 100 titles (only their ID, type, points and time). Everyone who uses the same addon URL shares one history, so keep the URL to yourself.
-- **The free Key Value store** loses its data if Render restarts it. The rows then start learning again.
-- **Episodes:** descriptions are translated, and titles stay in English. For very long shows, part of it may still be in English the first time. The rest is ready about 10 minutes later. Only the newest 600 episodes are translated.
-- **Updates:** Render does not see new commits by itself when the repository was added by its public link. After a change, choose **Manual Deploy** on Render.
-- **Adding your own description:** add a line to `descriptions.json` with the IMDb ID, a word from the English title, and the text.
-- **Episode numbers** come from TMDB. For a few shows, mostly anime, they differ from IMDb's, and streams may not match.
-- **`npm audit` warnings** come from stremio-addon-sdk's own dependencies. Don't run `npm audit fix --force`, because it replaces the SDK with a very old version.
-
-## If something is wrong
-
-| What you see | What to check |
+| Name | |
 | --- | --- |
-| Deploy fails with "TMDB_API_KEY is missing" | Add the variable in Render and redeploy |
-| `{"err":"handler error"}` | Open Render's **Logs**. "HTTP 401" means the TMDB key is wrong |
-| Description is in English on the test page | The logs show which translator failed. The addon tries again after 10 minutes |
-| English in Nuvio but Albanian on the test page | Repeat steps 2 to 4 of "Add it to Nuvio" |
+| `TMDB_API_KEY` | needed (themoviedb.org, Settings > API) |
+| `GEMINI_API_KEY` | for descriptions that aren't ready (aistudio.google.com) |
+| `REDIS_URL` | a free Render Key Value, so that translations and what was watched are kept |
+
+Never put a key in these files. On the free plan the server sleeps after 15 minutes without a visit, and the next visit takes up to a minute. Rows are therefore kept on the device for up to three days, each renewed on another day.
+
+## Sources
+
+Film data and pictures: [TMDB](https://www.themoviedb.org). This product uses the TMDB API but is not endorsed or certified by TMDB. Logos and IMDb ratings: Stremio's Cinemeta. "People who liked this also liked" is worked out from TMDB's recommendations and from MovieLens 32M (F. Maxwell Harper and Joseph A. Konstan, 2015, GroupLens); no ratings are in this repository. Not for commercial use. Typeface: Figtree (OFL, `public/OFL-figtree.txt`).

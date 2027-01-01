@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="sq">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Metadata Shqip</title>
+<link rel="icon" href="/logo.png">
+<style>
+@font-face { font-family: Figtree; src: url(/figtree-ext.woff2) format("woff2"); font-weight: 300 900; unicode-range: U+0100-02FF, U+1E00-1EFF; }
+@font-face { font-family: Figtree; src: url(/figtree.woff2) format("woff2"); font-weight: 300 900; }
+:root { --bg: #0e0e11; --panel: #17171b; --line: #2c2b30; --text: #f3f1ec; --quiet: #a9a59c; --gold: #d8b26a; }
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--bg); color: var(--text); font: 500 17px/1.5 Figtree, system-ui, sans-serif; padding-bottom: 190px; }
+main { max-width: 880px; margin: 0 auto; padding: 40px 20px 0; }
+h1 { font-size: clamp(30px, 8vw, 46px); font-weight: 800; line-height: 1.08; letter-spacing: -.02em; text-wrap: balance; }
+h1 + p { color: var(--quiet); margin-top: 14px; max-width: 56ch; }
+h2 { font-size: 22px; font-weight: 800; margin-top: 40px; }
+h2 + p { color: var(--quiet); margin: 4px 0 16px; max-width: 56ch; }
+input { width: 100%; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 13px 14px; }
+input::placeholder { color: #85817a; }
+.films { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; margin-top: 14px; }
+.film { position: relative; padding: 0; border: 0; border-radius: 3px; overflow: hidden; aspect-ratio: 2 / 3; background: var(--panel); color: var(--quiet); font: 600 13px/1.25 Figtree, sans-serif; cursor: pointer; }
+.film img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.film[aria-pressed="true"] { outline: 3px solid var(--gold); outline-offset: 2px; }
+.film[aria-pressed="true"]::after { content: "✓"; position: absolute; right: 6px; top: 6px; width: 26px; height: 26px; border-radius: 50%; background: var(--gold); color: #17130a; font: 800 16px/26px Figtree, sans-serif; }
+:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); padding: 14px 20px calc(14px + env(safe-area-inset-bottom)); }
+footer div { max-width: 840px; margin: 0 auto; display: grid; gap: 10px; }
+#count { font-size: 15px; color: var(--quiet); }
+#count b { color: var(--gold); font-weight: 700; }
+.go { display: block; text-align: center; text-decoration: none; font: 700 17px/1 Figtree, sans-serif; padding: 16px; border-radius: 4px; border: 1px solid transparent; cursor: pointer; }
+.main { background: var(--text); color: #141310; }
+.other { background: transparent; color: var(--text); border-color: #55524b; }
+@media (min-width: 620px) { footer div { grid-template-columns: 1fr 1fr; } #count { grid-column: 1 / -1; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Filma e seriale në shqip, në ekranin kryesor</h1>
+  <p>Rreshta me filma që kanë titra shqip, zhanre, rekomandime dhe përshkrime në shqip. Videot dhe titrat i japin shtesat e tjera që ke.</p>
+  <h2>Cilët filma i pëlqejnë?</h2>
+  <p>Zgjidh 5 deri në 15. Rreshti “Filma për ty” niset nga këta. Mund ta lësh edhe bosh.</p>
+  <input id="q" type="search" placeholder="Kërko një film ose aktor" autocomplete="off" aria-label="Kërko një film ose aktor">
+  <div class="films" id="films"></div>
+</main>
+<footer><div>
+  <span id="count" role="status"></span>
+  <a class="go main" id="stremio" href="#">Shto në Stremio</a>
+  <button class="go other" id="nuvio" type="button">Kopjo adresën për Nuvio</button>
+</div></footer>
+<script>
+const chosen = new Map();
+const $ = (id) => document.getElementById(id);
+const first = /^\/(?:nuvio|stremio)((?:-[0-9a-z]+)+)\/configure/.exec(location.pathname);
+if (first) first[1].split('-').filter(Boolean).forEach((id) => chosen.set(id, true));
+
+const tail = () => [...chosen.keys()].map((id) => '-' + id).join('');
+const address = (app) => location.host + '/' + app + tail() + '/manifest.json';
+function update() {
+  const n = chosen.size;
+  $('count').innerHTML = n ? '<b>' + n + (n === 1 ? ' film i zgjedhur' : ' filma të zgjedhur') + '</b>' : 'Asnjë film i zgjedhur ende';
+  $('stremio').href = 'stremio://' + address('stremio');
+}
+let asked = 0;
+async function show(q) {
+  const mine = ++asked;
+  const list = await fetch('/zgjidh.json' + (q ? '?q=' + encodeURIComponent(q) : '')).then((r) => r.json()).catch(() => null);
+  if (mine !== asked) return;
+  const box = $('films');
+  box.textContent = '';
+  if (!list) { box.textContent = 'Lista nuk erdhi. Rifresko faqen.'; return; }
+  if (!list.length) { box.textContent = 'Nuk u gjet asnjë film me këtë emër.'; return; }
+  for (const f of list) {
+    const b = document.createElement('button');
+    b.className = 'film'; b.type = 'button'; b.title = f.name + ' (' + f.year + ')';
+    b.textContent = f.name;
+    const img = document.createElement('img');
+    img.src = f.poster; img.alt = ''; img.loading = 'lazy'; img.onerror = () => img.remove();
+    b.append(img);
+    b.setAttribute('aria-label', f.name);
+    b.setAttribute('aria-pressed', chosen.has(f.id));
+    b.onclick = () => {
+      if (chosen.has(f.id)) chosen.delete(f.id); else if (chosen.size < 40) chosen.set(f.id, true);
+      b.setAttribute('aria-pressed', chosen.has(f.id));
+      update();
+    };
+    box.append(b);
+  }
+}
+let timer;
+$('q').oninput = () => { clearTimeout(timer); timer = setTimeout(() => show($('q').value.trim()), 300); };
+$('nuvio').onclick = async () => {
+  const text = 'https://' + address('nuvio');
+  try { await navigator.clipboard.writeText(text); $('nuvio').textContent = 'U kopjua. Ngjite te Nuvio'; }
+  catch { prompt('Kopjo këtë adresë:', text); }
+  setTimeout(() => { $('nuvio').textContent = 'Kopjo adresën për Nuvio'; }, 4000);
+};
+update();
+show('');
+</script>
+</body>
+</html>
