@@ -1,8 +1,11 @@
 'use strict';
 
+const crypto = require('crypto');
 const express = require('express');
 const compression = require('compression');
 const { addonBuilder, getRouter } = require('stremio-addon-sdk');
+const store = require('./store');
+const { catalogs, searchFor } = require('./rows');
 const handWritten = require('./descriptions.json'); // IMDb ID -> [word from the title, description]
 
 // ---------------------------------------------------------------------------
@@ -61,6 +64,20 @@ function remember(map, key, value, maxEntries) {
 
 const clean = (text) => (text || '').trim();
 
+/** Runs at most 20 tasks at a time, to stay below TMDB's request limit. */
+let running = 0;
+const queue = [];
+async function limited(task) {
+  if (running >= 20) await new Promise((resolve) => queue.push(resolve));
+  running += 1;
+  try {
+    return await task();
+  } finally {
+    running -= 1;
+    if (queue.length) queue.shift()();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // TMDB
 // ---------------------------------------------------------------------------
@@ -96,6 +113,13 @@ const GENRES = {
 
 const translations = new Map(); // source text -> Albanian text
 const MAX_TRANSLATIONS = 20000;
+const storeKey = (key) => `t1:${crypto.createHash('sha1').update(key).digest('base64url')}`;
+
+function saveTranslation(key, text, isFinal) {
+  remember(translations, key, text, MAX_TRANSLATIONS);
+  // With a Gemini or Claude key, Google's text is only a stopgap, so it is kept for one day.
+  store.set(storeKey(key), text, isFinal ? 90 : 1);
+}
 
 /** What the AI translators are told. `about` holds the film's title and its character names. */
 function instructions(kind, about) {
@@ -308,11 +332,16 @@ async function translateKeepingNames(translator, text, from, kind, characters) {
   return second;
 }
 
+const HAS_AI = TRANSLATORS.some(([, , ai]) => ai);
+
 /** Returns the Albanian text, or null when every translator failed. */
 async function translate(text, from, kind, title = '', characters = []) {
   const key = `${kind}:${text}`;
-  const known = translations.get(key);
-  if (known) return known;
+  const known = translations.get(key) || (await store.get(storeKey(key)));
+  if (known) {
+    remember(translations, key, known, MAX_TRANSLATIONS);
+    return known;
+  }
 
   const source = spellOut(text);
   const names = characters.map(({ name }) => name).filter((name) => isNamedIn(source, name));
@@ -324,7 +353,7 @@ async function translate(text, from, kind, title = '', characters = []) {
         : await translateKeepingNames(translator, source, from, kind, characters);
       if (!result) throw new Error('empty answer');
       console.log(`${name} translated the ${kind} of ${title || text}`);
-      remember(translations, key, result, MAX_TRANSLATIONS);
+      saveTranslation(key, result, ai || !HAS_AI);
       return result;
     } catch (err) {
       console.warn(`${name} translation failed: ${err.message}`);
@@ -353,7 +382,12 @@ async function googleLines(lines) {
 
 /** Fills the translation memory: Gemini first if it has a key, otherwise Google. */
 async function translateEpisodes(texts, title, characters) {
-  const waiting = [...new Set(texts)].filter((text) => !translations.has(`episode:${text}`));
+  let waiting = [...new Set(texts)].filter((text) => !translations.has(`episode:${text}`));
+  const saved = await store.getMany(waiting.map((text) => storeKey(`episode:${text}`)));
+  waiting.forEach((text, i) => {
+    if (saved[i]) remember(translations, `episode:${text}`, saved[i], MAX_TRANSLATIONS);
+  });
+  waiting = waiting.filter((text, i) => !saved[i]);
   const maxSize = GEMINI_API_KEY ? 6000 : 4000;
   const batches = [];
   let size = Infinity;
@@ -371,18 +405,18 @@ async function translateEpisodes(texts, title, characters) {
       try {
         const joined = lines.join('\n');
         const names = characters.map(({ name }) => name).filter((name) => isNamedIn(joined, name));
-        return await geminiTranslateList(lines, 'episode descriptions', { title, names });
+        return { results: await geminiTranslateList(lines, 'episode descriptions', { title, names }), isFinal: true };
       } catch (err) {
         console.warn(`Gemini episode translation failed: ${err.message}`);
       }
     }
-    return googleLines(lines);
+    return { results: await googleLines(lines), isFinal: !GEMINI_API_KEY };
   };
   const worker = async () => {
     for (let batch = batches.shift(); batch; batch = batches.shift()) {
-      const results = await translateBatch(batch.map((text) => spellOut(text).replace(/\s+/g, ' ')));
+      const { results, isFinal } = await translateBatch(batch.map((text) => spellOut(text).replace(/\s+/g, ' ')));
       batch.forEach((text, i) => {
-        if (results[i]) remember(translations, `episode:${text}`, results[i], MAX_TRANSLATIONS);
+        if (results[i]) saveTranslation(`episode:${text}`, results[i], isFinal);
       });
     }
   };
@@ -403,6 +437,15 @@ function characterNames(details) {
       .map((name) => ({ name: clean(name).replace(/^the /i, ''), female: person.gender === 1 }))
   );
   return names.filter(({ name }) => name.length > 2 && /^\p{Lu}/u.test(name) && !/^(?:Self|Himself|Herself)$/.test(name));
+}
+
+/** The text from descriptions.json. Its title check keeps a mistyped ID from doing harm. */
+function writtenDescription(imdbId, title) {
+  const [titlePart, text] = handWritten[imdbId] || [];
+  if (!text) return '';
+  if (title.toLowerCase().includes(titlePart.toLowerCase())) return text;
+  console.warn(`descriptions.json: ${imdbId} is "${title}", not "${titlePart}"`);
+  return '';
 }
 
 /**
@@ -426,12 +469,7 @@ async function albanianText(imdbId, details) {
     complete = Boolean(title);
   }
 
-  // The title check keeps a mistyped ID from giving a movie the wrong description.
-  const [titlePart, written] = handWritten[imdbId] || [];
-  const isSameTitle = Boolean(written) && englishTitle.toLowerCase().includes(titlePart.toLowerCase());
-  if (written && !isSameTitle) console.warn(`descriptions.json: ${imdbId} is "${englishTitle}", not "${titlePart}"`);
-
-  let overview = (isSameTitle && written) || clean(albanian.overview);
+  let overview = writtenDescription(imdbId, englishTitle) || clean(albanian.overview);
   if (!overview) {
     const english = clean(details.overview);
     const source = english || clean(inLanguage(original).overview);
@@ -591,18 +629,222 @@ function getMeta(type, imdbId) {
 }
 
 // ---------------------------------------------------------------------------
+// Rows: genres, micro-genres (see rows.js) and "for you"
+// ---------------------------------------------------------------------------
+
+const PAGE_SIZE = 20;
+const ROW_TTL = 6 * HOUR;
+const tmdbType = (type) => (type === 'movie' ? 'movie' : 'tv');
+
+/** Answers from memory, then from the store, then by running `load`, and saves the result. */
+const lookups = new Map(); // key -> { promise, expires }
+const MAX_LOOKUPS = 5000;
+function lookup(key, seconds, load) {
+  const known = lookups.get(key);
+  if (known && known.expires > Date.now()) return known.promise;
+  const promise = (async () => {
+    const saved = await store.get(key);
+    if (saved !== null && saved !== undefined) return saved;
+    const value = await load();
+    store.set(key, value, seconds / DAY);
+    return value;
+  })();
+  const entry = { promise, expires: Date.now() + seconds * 1000 };
+  remember(lookups, key, entry, MAX_LOOKUPS);
+  promise.catch(() => {
+    if (lookups.get(key) === entry) lookups.delete(key);
+  });
+  return promise;
+}
+
+/** TMDB's ID for a keyword such as "superhero", or 0 if there is no such keyword. */
+const keywordId = (name) =>
+  lookup(`keyword:${name}`, 30 * DAY, async () => {
+    const { results } = await tmdb('/search/keyword', { query: name });
+    const match = results.find((keyword) => keyword.name.toLowerCase() === name);
+    if (!match) console.warn(`TMDB has no keyword "${name}"`);
+    return match ? match.id : 0;
+  });
+
+/** TMDB IDs for one page of a genre or micro-genre, most popular first. */
+async function discover(type, search, page) {
+  const params = {
+    language: 'en-US',
+    sort_by: 'popularity.desc',
+    include_adult: 'false',
+    page,
+    'vote_count.gte': search.votes ?? (type === 'movie' ? 200 : 50),
+    [type === 'movie' ? 'primary_release_date.lte' : 'first_air_date.lte']: new Date().toISOString().slice(0, 10),
+  };
+  if (search.genres) params.with_genres = search.genres;
+  if (search.language) params.with_original_language = search.language;
+  if (search.keywords) {
+    const ids = (await Promise.all(search.keywords.map(keywordId))).filter(Boolean);
+    if (!ids.length) return [];
+    params.with_keywords = ids.join('|');
+  }
+  const { results } = await tmdb(`/discover/${tmdbType(type)}`, params);
+  return results.map((result) => result.id);
+}
+
+/** What a row shows for one title. `id` is null if the title has no IMDb ID. */
+async function buildCard(type, tmdbId) {
+  const details = await tmdb(`/${tmdbType(type)}/${tmdbId}`, {
+    language: 'en-US',
+    append_to_response: 'external_ids,translations',
+  });
+  const imdbId = details.imdb_id || (details.external_ids && details.external_ids.imdb_id);
+  if (!imdbId || !details.poster_path) return { id: null };
+  const albanian = ((details.translations && details.translations.translations) || []).find(
+    (entry) => entry.iso_639_1 === 'sq'
+  );
+  const isAlbanian = details.original_language === 'sq';
+  return {
+    id: imdbId,
+    type,
+    name: clean((isAlbanian && (details.original_title || details.original_name)) || details.title || details.name),
+    poster: image('w500', details.poster_path),
+    background: image('w1280', details.backdrop_path),
+    releaseInfo: releaseInfo(type, details),
+    genres: (details.genres || []).map((genre) => GENRES[genre.id] || genre.name),
+    description: clean(albanian && albanian.data.overview) || undefined,
+  };
+}
+
+async function getCards(type, tmdbIds) {
+  const cards = await Promise.all(
+    tmdbIds.map((tmdbId) =>
+      lookup(`card:${type}:${tmdbId}`, 14 * DAY, () => limited(() => buildCard(type, tmdbId))).catch((err) => {
+        console.warn(`Skipped a title: ${err.message}`);
+        return { id: null };
+      })
+    )
+  );
+  return cards
+    .filter((card) => card.id)
+    .map((card) => ({ ...card, description: writtenDescription(card.id, card.name) || card.description }));
+}
+
+// --- "For you": what was watched or saved in Nuvio, and TMDB's recommendations for it ---
+
+const MAX_HISTORY = 100;
+let history = []; // [{ id, type, points, at }], used when there is no store
+
+const readHistory = async () => (await store.get('history')) || history;
+
+/** Changes are made one after another, so that none gets lost. */
+let lastChange = Promise.resolve();
+function changeHistory(change) {
+  lastChange = lastChange
+    .then(async () => {
+      const saved = await store.get('history');
+      history = change(saved || history).slice(0, MAX_HISTORY);
+      if (saved !== undefined) await store.set('history', history);
+    })
+    .catch((err) => console.warn(`History was not saved: ${err.message}`));
+  return lastChange;
+}
+
+/** How much an event says about liking a title. 0 says nothing, null takes the title back. */
+function pointsFor({ action, currentTime, duration }) {
+  if (action === 'libraryAdd') return 3;
+  if (action === 'watched') return 2;
+  if (action === 'libraryRemove' || action === 'unwatched') return null;
+  const part = Number(currentTime) / Number(duration);
+  if (part >= 0.7) return 3;
+  return part >= 0.15 ? 2 : 0;
+}
+
+/** Nuvio reports playing, saving and marking as watched here. */
+async function recordEvent({ type, id, extra }) {
+  const [titleId] = id.split(':');
+  const points = pointsFor(extra);
+  if (['movie', 'series'].includes(type) && /^tt\d+$/.test(titleId) && points !== 0) {
+    await changeHistory((list) => {
+      const old = list.find((entry) => entry.id === titleId);
+      const others = list.filter((entry) => entry.id !== titleId);
+      if (points === null) return others;
+      const best = Math.max(points, old ? old.points : 0);
+      return [{ id: titleId, type, points: best, at: Date.now() }, ...others];
+    });
+  }
+  return { success: true, cacheMaxAge: 0 };
+}
+
+/** Points fade by about half every three weeks, so the rows follow your current taste. */
+const weight = (entry) => entry.points * 0.97 ** ((Date.now() - entry.at) / (DAY * 1000));
+
+const tmdbIdFor = (type, imdbId) =>
+  lookup(`find:${type}:${imdbId}`, 90 * DAY, async () => {
+    const found = await tmdb(`/find/${imdbId}`, { external_source: 'imdb_id' });
+    const [match] = (type === 'movie' ? found.movie_results : found.tv_results) || [];
+    return match ? match.id : 0;
+  });
+
+const similarTo = (type, tmdbId) =>
+  lookup(`similar:${type}:${tmdbId}`, 7 * DAY, async () => {
+    const { results } = await tmdb(`/${tmdbType(type)}/${tmdbId}/recommendations`, { language: 'en-US' });
+    return results.filter((result) => result.vote_count >= 50).map((result) => result.id);
+  });
+
+const trending = (type) =>
+  lookup(`trending:${type}`, ROW_TTL, async () => {
+    const { results } = await tmdb(`/trending/${tmdbType(type)}/week`, { language: 'en-US' });
+    return results.map((result) => result.id);
+  });
+
+/** TMDB IDs, best match first. Titles that fit several of your favorites move up. */
+async function recommend(type) {
+  const list = (await readHistory()).filter((entry) => entry.type === type);
+  const favorites = [...list].sort((a, b) => weight(b) - weight(a)).slice(0, 10);
+  const scores = new Map();
+  const watched = new Set();
+  await Promise.all(
+    favorites.map(async (favorite) => {
+      const tmdbId = await tmdbIdFor(type, favorite.id);
+      if (!tmdbId) return;
+      watched.add(tmdbId);
+      (await similarTo(type, tmdbId)).forEach((similar, rank) => {
+        scores.set(similar, (scores.get(similar) || 0) + weight(favorite) * (1 - rank / 40));
+      });
+    })
+  );
+  const ranked = [...scores.keys()].sort((a, b) => scores.get(b) - scores.get(a));
+  // Until there is enough to go on, popular titles fill the row.
+  const ids = ranked.length >= PAGE_SIZE ? ranked : [...new Set([...ranked, ...(await trending(type))])];
+  return ids.filter((tmdbId) => !watched.has(tmdbId));
+}
+
+async function getRow({ type, id, extra }) {
+  const search = ['movie', 'series'].includes(type) ? searchFor(type, id, extra.genre) : undefined;
+  // Pages can come out a little short, because titles without an IMDb ID are left out.
+  const page = Math.ceil((Number(extra.skip) || 0) / PAGE_SIZE) + 1;
+  if (search === undefined || page > 50) return { metas: [] };
+
+  if (search === null) {
+    const ids = (await recommend(type)).slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+    const seen = new Set((await readHistory()).map((entry) => entry.id));
+    const metas = (await getCards(type, ids)).filter((card) => !seen.has(card.id));
+    return { metas, cacheMaxAge: 5 * 60 };
+  }
+  const ids = await lookup(`row:${type}:${JSON.stringify(search)}:${page}`, ROW_TTL, () => discover(type, search, page));
+  return { metas: await getCards(type, ids), cacheMaxAge: ROW_TTL, staleError: 7 * DAY };
+}
+
+// ---------------------------------------------------------------------------
 // Addon and web server
 // ---------------------------------------------------------------------------
 
 const builder = new addonBuilder({
   id: 'community.albanian.metadata',
-  version: '1.0.0',
+  version: '1.1.0',
   name: 'Metadata Shqip',
-  description: 'Përshkrime dhe tituj në shqip për filma dhe seriale (TMDB + përkthim automatik).',
-  resources: ['meta'],
+  description: 'Përshkrime në shqip, zhanre dhe rekomandime për filma dhe seriale.',
+  // "player" and "library" are how Nuvio reports what you watch and save, for the "for you" rows.
+  resources: ['catalog', 'meta', 'player', 'library'],
   types: ['movie', 'series'],
   idPrefixes: ['tt'],
-  catalogs: [],
+  catalogs,
 });
 
 builder.defineMetaHandler(async ({ type, id }) => {
@@ -611,6 +853,10 @@ builder.defineMetaHandler(async ({ type, id }) => {
   if (ttl !== FULL_TTL) return { meta, cacheMaxAge: ttl };
   return { meta, cacheMaxAge: FULL_TTL, staleRevalidate: 7 * DAY, staleError: 7 * DAY };
 });
+
+builder.defineCatalogHandler(getRow);
+builder.defineResourceHandler('player', recordEvent);
+builder.defineResourceHandler('library', recordEvent);
 
 const app = express();
 app.set('trust proxy', true);

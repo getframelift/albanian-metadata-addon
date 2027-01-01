@@ -6,6 +6,14 @@ A Stremio/Nuvio metadata addon that gives movies, TV shows and episodes Albanian
 2. TMDB's own Albanian text
 3. Automatic translation of the English text: Gemini if it has a key, otherwise Google Translate
 
+It also adds rows to the Home screen:
+
+- **For you:** "Filma për ty" and "Seriale për ty", based on what you watch and save in Nuvio
+- **Genres and micro-genres:** Filma Western, Filma Lufte, Mafia dhe Gangsterë, Seriale Turke, Filma Shqiptarë and others
+- **Zhanre**, in Discover: about 60 genres and micro-genres to choose from
+
+To change the rows, edit `rows.js`.
+
 ## 1. Get a TMDB key
 
 1. Create a free account on themoviedb.org.
@@ -15,7 +23,7 @@ A Stremio/Nuvio metadata addon that gives movies, TV shows and episodes Albanian
 ## 2. Put the files on GitHub
 
 1. On github.com, create a new repository, for example `albanian-metadata-addon`.
-2. Choose **Add file > Upload files** and upload `package.json`, `index.js`, `descriptions.json` and this file to the top level, not inside a folder.
+2. Choose **Add file > Upload files** and upload all files of this project to the top level, not inside a folder.
 3. Commit. On a phone, turn on "Desktop site" in your browser if you don't see the upload option.
 
 Never put your TMDB key in these files. It goes into Render in the next step.
@@ -54,6 +62,7 @@ Add these as environment variables in Render.
 | Name | Value | What it does |
 | --- | --- | --- |
 | `TRANSLATE_TITLES` | `true` | Translates titles too |
+| `REDIS_URL` | `redis://...` | Long-term memory for translations and watch history. Use the internal URL of a free Render Key Value instance in the same region |
 | `GEMINI_API_KEY` | your key | Translates with Google Gemini, which sounds more natural. Free key from aistudio.google.com/apikey. At the free limit, Google Translate takes over |
 | `GEMINI_MODEL` | model ID | Default is `gemini-3.5-flash-lite` |
 | `USE_CLAUDE` | `true` | Translates with the Claude API first. Needs `ANTHROPIC_API_KEY` |
@@ -67,7 +76,9 @@ Nuvio keeps an answer for up to a day, so a changed setting may not show right a
 
 ## Good to know
 
-- **Sleep:** Render's free plan stops the addon after 15 minutes without visits. The next visit takes about a minute, and the memory cache starts empty again. To avoid this, have a free monitor such as cron-job.org open `https://YOUR-APP.onrender.com/` every 10 minutes. That uses up to 744 of Render's 750 free hours a month, so run no other free service on that account.
+- **Sleep:** Render's free plan stops the addon after 15 minutes without visits. The next visit takes about a minute, and without `REDIS_URL` the memory starts empty again. To avoid the wait, have a free monitor such as cron-job.org open `https://YOUR-APP.onrender.com/` every 10 minutes. That uses up to 744 of Render's 750 free hours a month, so run no other free service on that account.
+- **Watch history:** Nuvio tells this addon what you play, save and mark as watched. The addon keeps the last 100 titles (only their ID, type, points and time). Everyone who uses the same addon URL shares one history, so keep the URL to yourself.
+- **The free Key Value store** loses its data if Render restarts it. The rows then start learning again.
 - **Episodes:** descriptions are translated, and titles stay in English. For very long shows, part of it may still be in English the first time. The rest is ready about 10 minutes later. Only the newest 600 episodes are translated.
 - **Updates:** Render does not see new commits by itself when the repository was added by its public link. After a change, choose **Manual Deploy** on Render.
 - **Adding your own description:** add a line to `descriptions.json` with the IMDb ID, a word from the English title, and the text.
