@@ -41,7 +41,7 @@ function answer(path, q) {
   if (/^\/trending\/movie/.test(path)) return { results: films.slice((page - 1) * 10, page * 10).map((f) => ({ id: Number(f[1]) })).concat([{ id: 42 }]) };
   if (/^\/trending\/tv/.test(path)) return { results: [5, 9, 12, 700].map((i) => ({ id: 9000 + i })) };
   if (/^\/discover\/tv/.test(path)) return { results: SERIES.slice(0, 20).map((x) => ({ id: x.id })) };
-  if (/^\/discover\/movie/.test(path)) return { results: page === 1 ? NEW.map((x) => ({ id: x.id })) : [] };
+  if (/^\/discover\/movie/.test(path)) return { results: page === 1 ? NEW.map((x) => ({ id: x.id, vote_average: 7, vote_count: 300 })) : [] };
   if (/^\/search\/movie/.test(path)) return { results: /brand/i.test(q.query) ? NEW.map((x) => ({ id: x.id, poster_path: '/x', vote_count: 9 })) : [] };
   if (/^\/search\/tv/.test(path)) return { results: [{ id: 9001, poster_path: '/x', vote_count: 9 }] };
   return null;

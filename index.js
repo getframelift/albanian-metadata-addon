@@ -243,7 +243,7 @@ async function lookOver() {
     const { metas } = (await catalog(config, type, id, {})).body;
     const silent = metas.filter((m) => !m.description).length;
     console.log(`${id} (${type}): ${metas.length}, ${silent} without a story: ${metas.slice(0, 12).map((m) => `${m.name} ${m.releaseInfo || ''}`).join(' | ')}`);
-    if (metas[0]) console.log(`  ${metas[0].description}`);
+    metas.slice(0, 2).forEach((m) => console.log(`  ${m.name}: ${m.description}`));
   }
 }
 
@@ -252,7 +252,7 @@ if (require.main === module) {
     const mb = Math.round(process.memoryUsage().rss / 1e6);
     console.log(`Metadata Shqip ${VERSION} on port ${PORT}: ${films.FILMS.length} films, translator: ${TRANSLATOR}, ${mb} MB`);
     // Got ready before anyone asks: the series' names, today's lists and the new films.
-    titles.getReady().then(lookOver).catch((err) => console.warn(`Getting ready: ${err.message}`));
+    titles.getReady().then(() => lookOver()).catch((err) => console.warn(`Getting ready: ${err.message}`));
   });
 }
 module.exports = { app, fs };
