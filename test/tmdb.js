@@ -13,7 +13,10 @@ const tv = (x, i) => ({
   poster_path: `/s${i}.jpg`, backdrop_path: `/sb${i}.jpg`, vote_count: 5000 - i * 10, vote_average: 8 - i / 100, popularity: 400 - i,
   genres: [[{ id: 80 }, { id: 18 }], [{ id: 35 }], [{ id: 10759 }, { id: 10765 }]][i % 3].map((g) => ({ ...g, name: 'x' })),
   overview: `The story of show ${i} and who it is about.`, external_ids: { imdb_id: x.imdb }, translations: { translations: [] },
+  keywords: { results: [WORDS[i % 7], WORDS[(i * 3) % 7]].map((name, k) => ({ id: k, name })) }, number_of_seasons: 1 + (i % 8), number_of_episodes: 10 * (1 + (i % 8)),
+  type: i % 9 ? 'Scripted' : 'Miniseries', networks: [{ name: 'HBO' }],
 });
+const WORDS = ['drug cartel', 'serial killer', 'police', 'hospital', 'kingdom', 'superhero', 'high school'];
 const NEW = Array.from({ length: 8 }, (_, i) => ({
   id: 5000000 + i, imdb_id: `tt9900000${i}`, title: `Brand New ${i}`, original_language: 'en', release_date: '2026-11-01', poster_path: `/n${i}.jpg`, backdrop_path: `/nb${i}.jpg`,
   vote_count: 300, vote_average: 7, popularity: 90 - i, genres: [{ id: 28, name: 'Action' }], overview: `A brand new story number ${i} of the year.`, translations: { translations: [] }, runtime: 101,

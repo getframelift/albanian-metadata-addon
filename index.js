@@ -7,6 +7,7 @@ const compression = require('compression');
 const { TMDB_API_KEY, image } = require('./lib/net');
 const films = require('./lib/films');
 const titles = require('./lib/titles');
+const micro = require('./lib/micro');
 const rows = require('./lib/rows');
 const taste = require('./lib/taste');
 const { pageOf } = require('./lib/meta');
@@ -36,6 +37,16 @@ function readConfig(text) {
   if (!match) return null;
   const seeds = match[2].split('-').filter(Boolean).map((x) => `tt${String(parseInt(x, 36)).padStart(7, '0')}`);
   return { text: match[0], stremio: match[1] === 'stremio', seeds: seeds.filter((id) => films.byId.has(id)) };
+}
+
+/**
+ * Which app asks (see rows.catalogs). Nuvio on a TV sends a row's `default` back since 1.2;
+ * the other Nuvios don't say who they are, and get rows that work in every version.
+ */
+function modeOf(config, req) {
+  if (config.stremio) return 'stremio';
+  const [, major, minor] = /^NuvioTV\/(\d+)\.(\d+)/.exec(req.get('user-agent') || '') || [];
+  return Number(major) > 1 || (major === '1' && Number(minor) >= 2) ? 'tv' : 'app';
 }
 
 const baseOf = (req, config) => `${req.protocol}://${req.get('host')}/${config.text}`;
@@ -108,9 +119,9 @@ function fullMeta(page, config, base) {
 async function manifest(config) {
   const me = await taste.profile(config.seeds);
   // Stremio keeps the names it got on the first day, so there only the picked films name a row.
-  const because = config.stremio
-    ? config.seeds.map((id) => films.byId.get(id)).filter((f) => films.similar(f).length >= 12).slice(0, 2)
-    : taste.becauseOf(me, rows.today());
+  // Nuvio asks again at every start, and gets another page each time.
+  const because = config.stremio ? config.seeds.map((id) => films.byId.get(id)).filter((f) => films.similar(f).length >= 12).slice(0, 2) : [];
+  const page = config.stremio ? null : await rows.pageOf(config, config.mode, me, true);
   const types = ['movie', 'series'];
   return {
     id: 'community.albanian.metadata',
@@ -125,7 +136,7 @@ async function manifest(config) {
       : ['catalog', 'meta', 'player', 'library'],
     types,
     idPrefixes: config.stremio ? [OWN, 'tt'] : ['tt'],
-    catalogs: rows.catalogs({ because, pageSize: config.stremio ? 0 : 40, short: config.stremio }),
+    catalogs: rows.catalogs({ mode: config.mode, page, because, pageSize: config.stremio ? 0 : 40 }),
     behaviorHints: { configurable: true },
   };
 }
@@ -135,7 +146,7 @@ const readExtra = (text) => Object.fromEntries(new URLSearchParams(text || ''));
 
 async function catalog(config, type, id, extra) {
   const me = await taste.profile(config.seeds);
-  const row = await rows.rowOf({ type, id, genre: extra.genre, query: extra.search }, me);
+  const row = await rows.rowOf({ type, id, genre: extra.genre, query: extra.search, filters: extra }, me, config, config.mode);
   if (!row) return { body: { metas: [] }, ttl: 60 * 60 };
   const size = config.stremio ? 100 : 40;
   const skip = Math.max(0, Number(extra.skip) || 0);
@@ -164,16 +175,19 @@ app.use((req, res, next) => {
   return next();
 });
 
-/** Apps keep an answer for `seconds`; after that they may show it once more while asking again. */
+/**
+ * Apps keep an answer for `seconds`; after that they may show it once more while asking again.
+ * 0: they ask each time whether it is still the same; null: never kept.
+ */
 function send(res, body, seconds) {
-  res.set('Cache-Control', seconds > 0 ? `public, max-age=${Math.round(seconds)}, stale-while-revalidate=${7 * DAY}, stale-if-error=${14 * DAY}` : 'no-store');
+  res.set('Cache-Control', seconds === null ? 'no-store' : seconds === 0 ? 'no-cache' : seconds > 0 ? `public, max-age=${Math.round(seconds)}, stale-while-revalidate=${7 * DAY}, stale-if-error=${14 * DAY}` : 'no-store');
   res.json(body);
 }
 
 const PUBLIC = path.join(__dirname, 'public');
 app.get(['/', '/configure', '/:config/configure'], (req, res) => res.set('Cache-Control', 'public, max-age=300').sendFile(path.join(PUBLIC, 'index.html')));
 app.use(express.static(PUBLIC, { index: false, maxAge: '7d' }));
-app.get('/health', (req, res) => send(res, { ok: true, version: VERSION, films: films.FILMS.length }, 0));
+app.get('/health', (req, res) => send(res, { ok: true, version: VERSION, films: films.FILMS.length, microGenres: micro.ALL.length }, null));
 
 /** The films to pick from on the add-on's page: the best known, a few of each kind. */
 app.get('/zgjidh.json', (req, res) => {
@@ -197,16 +211,20 @@ const wrap = (handler) => (req, res) => handler(req, res).catch((err) => {
   console.error(`${req.path}: ${err.message}`);
   res.set('Cache-Control', 'no-store').status(500).json({ err: 'handler error' });
 });
-/** The same paths with and without "/nuvio…" or "/stremio…" in front. */
-const routes = (tail) => [`/:config(nuvio[^/]*|stremio[^/]*)${tail}`, tail];
+/** The same paths with and without "/nuvio…" or "/stremio…" in front; readConfig() refuses any other. */
+const routes = (tail) => [`/:config${tail}`, tail];
 const configured = (handler) => wrap(async (req, res) => {
   const config = readConfig(req.params.config);
   if (!config) return res.status(404).json({ err: 'unknown address' });
   config.base = baseOf(req, config);
+  config.mode = modeOf(config, req);
   return handler(req, res, config);
 });
 
-app.get(routes('/manifest.json'), configured(async (req, res, config) => send(res, await manifest(config), 60 * 60)));
+app.get(routes('/manifest.json'), configured(async (req, res, config) => {
+  res.vary('User-Agent');
+  return send(res, await manifest(config), config.stremio ? 60 * 60 : 10 * 60);
+}));
 
 app.get([...routes('/catalog/:type/:id/:extra.json'), ...routes('/catalog/:type/:id.json')], configured(async (req, res, config) => {
   const { type, id, extra } = req.params;
@@ -229,17 +247,18 @@ app.get(routes('/meta/:type/:id.json'), configured(async (req, res, config) => {
 /** Stremio starts something: remembered for "for you". There are never any subtitles here. */
 app.get([...routes('/subtitles/:type/:id/:extra.json'), ...routes('/subtitles/:type/:id.json')], configured(async (req, res, config) => {
   if (config.stremio) taste.record(req.params.type, req.params.id, { action: 'playing' });
-  return send(res, { subtitles: [] }, 0);
+  return send(res, { subtitles: [] }, null);
 }));
 app.get([...routes('/player/:type/:id/:extra.json'), ...routes('/library/:type/:id/:extra.json')], configured(async (req, res) => {
   await taste.record(req.params.type, req.params.id, readExtra(decodeExtra(req.path)));
-  return send(res, { success: true }, 0);
+  return send(res, { success: true }, null);
 }));
 
 /** Writes to the log what the rows that depend on other sites hold, as a viewer gets them. */
 async function lookOver() {
-  const config = readConfig('stremio');
-  for (const [type, id] of [['movie', 'shqip-top10'], ['series', 'shqip-top10'], ['movie', 'shqip-te-reja'], ['series', 'shqip-per-ty'], ['series', 'shqip-krim'], ['series', 'shqip-turke']]) {
+  // Under a name of its own: nobody sees these rows, so no film in them counts as seen.
+  const config = { ...readConfig('stremio'), text: 'log', mode: 'stremio' };
+  for (const [type, id] of [['movie', 'shqip-top10'], ['series', 'shqip-top10'], ['movie', 'shqip-te-reja'], ['series', 'shqip-per-ty'], ['series', 'shqip-krim'], ['series', 'shqip-turke'], ['movie', 'shqip-zbulim'], ['movie', 'shqip-ndryshe']]) {
     const { metas } = (await catalog(config, type, id, {})).body;
     const silent = metas.filter((m) => !m.description).length;
     console.log(`${id} (${type}): ${metas.length}, ${silent} without a story: ${metas.slice(0, 12).map((m) => `${m.name} ${m.releaseInfo || ''}`).join(' | ')}`);
